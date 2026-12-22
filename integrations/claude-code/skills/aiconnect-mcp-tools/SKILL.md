@@ -53,6 +53,37 @@ Call the service layer directly when the server lives in the same codebase: the 
 4. Register each tool with `server.registerTool(name, { title, description, inputSchema, annotations }, handler)`, input schemas in zod, and `annotations: { readOnlyHint: true, openWorldHint: false }` on read only tools.
 5. Serve the visitor's own data and the back office from the same server, by level. For each request, read the site's session as its other routes do and register only the tools of the caller's level (public, signed in, staff), so `tools/list` shows a visitor what they may call. The page's requests carry the site's cookies; a site whose login is a bearer token gives `McpToolSource` a `fetch` option that adds it. On a cookie session, also check that the `Origin` header is the site's own and that the cookie is `SameSite=Lax` or `Strict`, since another site can post to the route with the cookie. A tool that acts returns a proposal the page shows as a card, and the visitor's click sends it through the site's own route. Before the server serves anything beyond public tools, harden the site's login with the `aiconnect-auth` skill.
 6. Check each result with `checkToolResult(text, policy)` from `@tensorpass/aiconnect` before it returns, with the policy of the `aiconnect-hardening` skill, so no internal name leaves the server. Before the server goes public, run that skill's pen test: it checks what the tools return, the bounds of every input, and the rate limit.
+7. Publish the server for app discovery so browsers such as the TensorPass app can find it without site-specific configuration. Serve a [Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) as `application/mcp-server-card+json` at a path such as `/mcp/server-card`, link to it from the page's `<head>` with `<link rel="mcp" href="/mcp/server-card">`, and serve a domain-wide AI Catalog ([SEP-2127](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)) as `application/ai-catalog+json` at `/.well-known/ai-catalog.json` that points to the card. The card's `remotes` entry gives the full Streamable HTTP endpoint URL (`https:` in production, or `http:` on a local `http:` page) with no `{variable}` placeholders and no required headers.
+
+   Server Card (`/mcp/server-card`, `Content-Type: application/mcp-server-card+json`):
+
+   ```json
+   {
+     "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+     "name": "example.com/events",
+     "title": "Events",
+     "version": "1.0.0",
+     "description": "Search upcoming events by city and date.",
+     "remotes": [
+       { "type": "streamable-http", "url": "https://example.com/api/mcp" }
+     ]
+   }
+   ```
+
+   AI Catalog (`/.well-known/ai-catalog.json`, `Content-Type: application/ai-catalog+json`):
+
+   ```json
+   {
+     "specVersion": "1.0",
+     "entries": [
+       {
+         "identifier": "urn:air:example.com:mcp:events",
+         "type": "application/mcp-server-card+json",
+         "url": "/mcp/server-card"
+       }
+     ]
+   }
+   ```
 
 ## 4. Design the tools for a model
 
@@ -131,3 +162,15 @@ Name the tools in the order to use them, ask the model to call the values tool o
    `calls.json` lists realistic calls with what each should give: `[{ "tool": "search_events", "args": { "city": "Lyon" }, "expect": "results" }, { "tool": "search_events", "args": { "city": "Nowhere" }, "expect": "empty" }, { "tool": "get_event", "args": { "slug": "missing" }, "expect": "error" }]`. Every design finding and every unexpected answer fails the check.
 2. On the site, with AI Wallet connected, ask questions that use each filter. Read the tool calls in the chat's turns: the model should send only the filters you asked for.
 3. Ask for something the catalogue does not hold and check the model relaxes a filter and searches again.
+4. Check that `discoverMcpServer` from `@tensorpass/aiconnect` reads both the page's `<link rel="mcp">` Server Card and the origin's `/.well-known/ai-catalog.json` and returns your `/api/mcp` endpoint for each:
+
+   ```ts
+   import { discoverMcpServer } from '@tensorpass/aiconnect';
+
+   const origin = 'http://localhost:3000';
+   const viaLink = await discoverMcpServer({ origin, links: ['/mcp/server-card'] });
+   const viaCatalog = await discoverMcpServer({ origin });
+   console.log({ viaLink, viaCatalog });
+   ```
+
+   Both calls should return `endpoint: 'http://localhost:3000/api/mcp'`, with `found: 'link'` for the first and `found: 'catalog'` for the second.
