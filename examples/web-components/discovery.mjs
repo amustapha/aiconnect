@@ -18,14 +18,27 @@ function forwardedProto(request) {
   return first === 'https' || first === 'http' ? first : null;
 }
 
-// The origin used to build the card's full Streamable HTTP endpoint URL. A malformed or missing Host header
-// falls back to localhost on the example's port so the card always holds a valid URL.
+// The origin used to build the card's full Streamable HTTP endpoint URL.
+// Assumes Host and X-Forwarded-Proto are supplied or sanitized by a trusted reverse proxy in front of the example;
+// when exposed directly, untrusted clients should not be relied on for those headers.
+// A missing or malformed Host header (or invalid X-Forwarded-Proto) falls back safely to localhost.
 export function requestOrigin(request, fallbackPort = 7107) {
   const scheme = request.socket?.encrypted || forwardedProto(request) === 'https' ? 'https' : 'http';
   const host = typeof request.headers?.host === 'string' ? request.headers.host.trim() : '';
-  if (host) {
+  if (host && !/[\s/@?#\\]/.test(host)) {
     try {
-      return new URL(`${scheme}://${host}`).origin;
+      const parsed = new URL(`${scheme}://${host}`);
+      if (
+        parsed.origin !== 'null' &&
+        parsed.hostname &&
+        !parsed.username &&
+        !parsed.password &&
+        parsed.pathname === '/' &&
+        !parsed.search &&
+        !parsed.hash
+      ) {
+        return parsed.origin;
+      }
     } catch {
       // Fall through to the local fallback below.
     }

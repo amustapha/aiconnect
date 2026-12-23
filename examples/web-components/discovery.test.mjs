@@ -10,6 +10,7 @@ import {
   MCP_PATH,
   SERVER_CARD_PATH,
   SERVER_CARD_TYPE,
+  requestOrigin,
   serveDiscovery,
 } from './discovery.mjs';
 
@@ -93,4 +94,59 @@ test('discovery endpoints answer HEAD without a body, refuse POST with 405, and 
   const other = responseOf();
   assert.equal(serveDiscovery(requestOf('GET'), other, MCP_PATH), false);
   assert.equal(other.ended, false);
+});
+
+test('requestOrigin falls back on missing or malformed Host and ignores invalid X-Forwarded-Proto', () => {
+  assert.equal(requestOrigin({ method: 'GET' }), 'http://localhost:7107');
+  assert.equal(requestOrigin({ method: 'GET', headers: {} }, 8080), 'http://localhost:8080');
+  assert.equal(requestOrigin({ method: 'GET', headers: { host: '   ' } }), 'http://localhost:7107');
+
+  for (const badHost of [
+    'evil.example/path',
+    'user:pass@evil.example',
+    'evil.example?x=1',
+    'evil.example#frag',
+    'evil.example\\path',
+    'evil.example extra',
+    'evil.example:99999',
+    'evil.example:abc',
+  ]) {
+    assert.equal(
+      requestOrigin({ method: 'GET', headers: { host: badHost } }),
+      'http://localhost:7107',
+      `expected fallback for malformed Host ${badHost}`,
+    );
+  }
+
+  for (const badProto of ['javascript', 'ftp', 'https; evil', 'http, https', ['https']]) {
+    assert.equal(
+      requestOrigin({
+        method: 'GET',
+        headers: { host: 'shop.example', 'x-forwarded-proto': badProto },
+      }),
+      'http://shop.example',
+      `expected invalid X-Forwarded-Proto ${String(badProto)} to be ignored`,
+    );
+  }
+
+  assert.equal(
+    requestOrigin({
+      method: 'GET',
+      headers: { host: 'shop.example', 'x-forwarded-proto': 'ftp' },
+      socket: { encrypted: true },
+    }),
+    'https://shop.example',
+  );
+
+  const response = responseOf();
+  assert.equal(
+    serveDiscovery(
+      { method: 'GET', headers: { host: 'user:pass@evil.example/admin', 'x-forwarded-proto': 'javascript' } },
+      response,
+      SERVER_CARD_PATH,
+    ),
+    true,
+  );
+  const card = JSON.parse(response.body);
+  assert.deepEqual(card.remotes, [{ type: 'streamable-http', url: `http://localhost:7107${MCP_PATH}` }]);
 });
